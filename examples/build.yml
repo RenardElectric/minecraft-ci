@@ -1,0 +1,15 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: RenardElectric/.github/.github/workflows/build.yml@SHARED_SHA
+    with:
+      datagen: false

@@ -1,0 +1,25 @@
+name: Release
+run-name: ${{ inputs.preview && 'Preview' || 'Release' }} ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (for example, 1.2.3 or 1.2.3-beta.1)
+        required: true
+        type: string
+      preview:
+        description: Build and generate notes without pushing or publishing
+        type: boolean
+        default: false
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      copilot-requests: write
+    uses: RenardElectric/.github/.github/workflows/release.yml@SHARED_SHA
+    with:
+      version: ${{ inputs.version }}
+      preview: ${{ inputs.preview }}
+      datagen: false

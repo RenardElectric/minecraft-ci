@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      datagen:
+        description: Run Fabric data generation before building
+        type: boolean
+        default: false
+      version:
+        description: Release version (for example, 1.2.3 or 1.2.3-beta.1)
+        required: true
+        type: string
+      preview:
+        description: Build and generate notes without pushing or publishing
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      release_version: ${{ inputs.version }}
+      datagen: ${{ inputs.datagen }}
+
+  release-notes:
+    name: Generate release notes
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      copilot-requests: write
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out shared automation at the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .minecraft-ci
+          persist-credentials: false
+
+      - name: Prepare release diff
+        id: context
+        run: bash .minecraft-ci/.github/scripts/prepare-release-context.sh
+
+      - name: Set up Node.js
+        if: steps.context.outputs.changed == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install GitHub Copilot CLI
+        if: steps.context.outputs.changed == 'true'
+        run: npm install --global @github/copilot@1.0.128
+
+      - name: Generate release notes with Copilot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL || 'auto' }}
+        run: bash .minecraft-ci/.github/scripts/generate-release-notes.sh
+
+      - name: Finalize release notes
+        env:
+          PREVIOUS_TAG: ${{ steps.context.outputs.previous_tag }}
+          RELEASE_TAG: ${{ inputs.version }}
+        run: bash .minecraft-ci/.github/scripts/finalize-release-notes.sh
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes-${{ inputs.version }}
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: ${{ !inputs.preview }}
+    needs: [build, release-notes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check out shared automation at the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .minecraft-ci
+          persist-credentials: false
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: release-assets
+
+      - name: Download release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes-${{ inputs.version }}
+          path: release-inputs
+
+      - name: Verify and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOD_NAME: ${{ needs.build.outputs.mod_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: bash .minecraft-ci/.github/scripts/publish-release.sh

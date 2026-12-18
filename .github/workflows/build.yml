@@ -1,0 +1,107 @@
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      datagen:
+        description: Run Fabric data generation before building
+        type: boolean
+        default: false
+      release_version:
+        description: Version to build locally for a release
+        type: string
+      checkout_ref:
+        description: Optional commit, tag, or branch to build
+        type: string
+    outputs:
+      artifact_name:
+        description: Name of the uploaded JAR artifact
+        value: ${{ jobs.build.outputs.artifact_name }}
+      mod_name:
+        description: Display name of the built mod
+        value: ${{ jobs.build.outputs.mod_name }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.release_version }}
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact_name: ${{ steps.project.outputs.artifact_name }}
+      mod_name: ${{ steps.project.outputs.mod_name }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+          persist-credentials: false
+
+      - name: Check out shared automation at the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .minecraft-ci
+          persist-credentials: false
+
+      - name: Prepare release version locally
+        if: inputs.release_version
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: bash .minecraft-ci/.github/scripts/prepare-release.sh
+
+      - name: Read project metadata
+        id: project
+        run: bash .minecraft-ci/.github/scripts/read-project-metadata.sh
+
+      - name: Set up JDK ${{ steps.project.outputs.java_version }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.project.outputs.java_version }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Generate data assets
+        if: inputs.datagen
+        run: bash ./gradlew runDatagen --stacktrace
+
+      - name: Build and test
+        id: build
+        run: bash ./gradlew build --stacktrace
+
+      - name: Upload build artifacts
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.project.outputs.artifact_name }}
+          path: build/libs/*.jar
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Add build summary
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          MOD_NAME: ${{ steps.project.outputs.mod_name }}
+          MOD_VERSION: ${{ steps.project.outputs.mod_version }}
+          MINECRAFT_VERSION: ${{ steps.project.outputs.minecraft_version }}
+          JAVA_VERSION: ${{ steps.project.outputs.java_version }}
+          GRADLE_VERSION: ${{ steps.project.outputs.gradle_version }}
+          SHORT_SHA: ${{ steps.project.outputs.short_sha }}
+          ARTIFACT_NAME: ${{ steps.project.outputs.artifact_name }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: bash .minecraft-ci/.github/scripts/write-build-summary.sh
